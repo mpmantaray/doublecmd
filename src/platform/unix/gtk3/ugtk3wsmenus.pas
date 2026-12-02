@@ -26,11 +26,19 @@ type
     class function CreateHandle(const AMenuItem: TMenuItem): HMENU; override;
   end;
 
+  { TGtk3WSPopupMenuEx }
+
+  TGtk3WSPopupMenuEx = class(TGtk3WSPopupMenu)
+  published
+    class procedure Popup(const APopupMenu: TPopupMenu; const X, Y: integer); override;
+  end;
+
 implementation
 
 uses
-  LCLIntf, Forms, ImgList, WSMenus, WSLCLClasses, Gtk3Objects,
-  Gtk3Procs, LazGObject2, LazGdk3, LazGdkPixbuf2;
+  LCLIntf, Forms, Controls, ImgList, WSMenus, WSLCLClasses, Gtk3Objects,
+  Gtk3Procs, Gtk3Int, LMessages, LCLMessageGlue, LazGObject2, LazGdk3,
+  LazGdkPixbuf2;
 
 function gtk_image_menu_item_get_image(image_menu_item: PGtkImageMenuItem): PGtkWidget; external;
 
@@ -181,9 +189,124 @@ begin
   end;
 end;
 
+{ TGtk3WSPopupMenuEx }
+
+class procedure TGtk3WSPopupMenuEx.Popup(const APopupMenu: TPopupMenu;
+  const X, Y: integer);
+// On Wayland the legacy gtk_menu_popup() with absolute coordinates may anchor
+// the menu to the wrong parent surface, so e.g. the drive button menu opens far
+// below the click. Anchor it explicitly to the form's toplevel window instead.
+
+  procedure SynthesizeRelease(ATarget: TWinControl; AMsgId: Cardinal);
+  var
+    Msg: TLMMouse;
+    Pt: TPoint;
+  begin
+    Pt := ATarget.ScreenToClient(Point(X, Y));
+    FillChar(Msg{%H-}, SizeOf(Msg), 0);
+    Msg.Msg := AMsgId;
+    Msg.XPos := SmallInt(Pt.X);
+    Msg.YPos := SmallInt(Pt.Y);
+    LCLMessageGlue.DeliverMessage(ATarget, TLMessage(Msg));
+  end;
+
+var
+  OX, OY: gint;
+  ARect: TGdkRectangle;
+  AForm: TCustomForm;
+  AEvent: PGdkEvent;
+  AWindow: PGdkWindow;
+  ThisMenu: PGtkWidget;
+  ASourceWin: TWinControl;
+  ALeftDown, ARightDown, AMiddleDown: Boolean;
+begin
+  if not Gtk3WidgetSet.IsWayland then
+  begin
+    inherited Popup(APopupMenu, X, Y);
+    Exit;
+  end;
+
+  AForm := nil;
+  if APopupMenu.PopupComponent is TControl then
+    AForm := GetParentForm(TControl(APopupMenu.PopupComponent));
+  if (AForm = nil) then
+    AForm := Screen.ActiveCustomForm;
+  AWindow := nil;
+  if Assigned(AForm) and AForm.HandleAllocated then
+    AWindow := TGtk3Widget(AForm.Handle).Widget^.get_toplevel^.get_window;
+  AEvent := gtk_get_current_event;
+  // No toplevel or no trigger event: keep the default behaviour
+  if (AEvent = nil) or not Gtk3IsGdkWindow(AWindow) then
+  begin
+    if Assigned(AEvent) then gdk_event_free(AEvent);
+    inherited Popup(APopupMenu, X, Y);
+    Exit;
+  end;
+
+  ALeftDown := SmallInt(Gtk3WidgetSet.GetKeyState(VK_LBUTTON)) < 0;
+  ARightDown := SmallInt(Gtk3WidgetSet.GetKeyState(VK_RBUTTON)) < 0;
+  AMiddleDown := SmallInt(Gtk3WidgetSet.GetKeyState(VK_MBUTTON)) < 0;
+
+  ASourceWin := nil;
+  if APopupMenu.PopupComponent is TWinControl then
+    ASourceWin := TWinControl(APopupMenu.PopupComponent);
+  if (ASourceWin = nil) or not ASourceWin.HandleAllocated then
+    ASourceWin := FindLCLWindow(Point(X, Y));
+
+  if ARightDown and (ASourceWin <> nil) and ASourceWin.HandleAllocated and
+    (TGtk3Widget(ASourceWin.Handle) is TGtk3NoteBook) and
+    TGtk3NoteBook(ASourceWin.Handle).RightClickUpPending then
+    ARightDown := False;
+
+  // X, Y are "screen" coordinates as produced by TGtk3Widget.ClientToScreen:
+  // toplevel-relative position + toplevel origin. Undo the origin part.
+  Gtk3SafeWindowOrigin(AWindow, @OX, @OY);
+  ARect.x := X - OX;
+  ARect.y := Y - OY;
+  ARect.width := 1;
+  ARect.height := 1;
+
+  Application.CancelHint;
+  TGtk3Menu(APopupMenu.Handle).PopupPoint := Point(X, Y);
+  ThisMenu := TGtk3Menu(APopupMenu.Handle).Widget;
+  gtk_menu_popup_at_rect(PGtkMenu(ThisMenu), AWindow, @ARect,
+    GDK_GRAVITY_NORTH_WEST, GDK_GRAVITY_NORTH_WEST, AEvent);
+  gdk_event_free(AEvent);
+
+  while ThisMenu^.get_visible do
+  begin
+    try
+      Gtk3WidgetSet.AppProcessMessages;
+    except
+      if Application.CaptureExceptions then
+        Application.HandleException(APopupMenu)
+      else
+        raise;
+    end;
+    if Application.Terminated then Break;
+    if not ThisMenu^.get_visible then Break;
+    Application.Idle(False);
+  end;
+
+  if not (ALeftDown or ARightDown or AMiddleDown) then
+    Exit;
+
+  if (ASourceWin <> nil) and ASourceWin.HandleAllocated then
+  begin
+    if ARightDown then
+      SynthesizeRelease(ASourceWin, LM_RBUTTONUP);
+    if ALeftDown then
+      SynthesizeRelease(ASourceWin, LM_LBUTTONUP);
+    if AMiddleDown then
+      SynthesizeRelease(ASourceWin, LM_MBUTTONUP);
+  end;
+end;
+
 initialization
   WSMenus.RegisterMenuItem;
   RegisterWSComponent(TMenuItem, TGtk3WSMenuItemEx);
+  WSMenus.RegisterPopupMenu;
+  RegisterWSComponent(TPopupMenu, TGtk3WSPopupMenuEx);
 
 end.
 
