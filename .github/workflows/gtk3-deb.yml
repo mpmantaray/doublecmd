@@ -1,0 +1,179 @@
+name: gtk3-deb
+
+# Builds an unofficial GTK3 .deb of the latest stable Double Commander release and
+# publishes it as a release in this fork.
+#
+# Source = upstream tag vX.Y.Z + this fork's own commits on branch vX.Y.x-mr
+# (the commits that are on vX.Y.x-mr but not on upstream vX.Y.x), cherry-picked
+# onto the tag. Keep vX.Y.x-mr rebased on upstream vX.Y.x.
+#
+# Runs daily. Rebuilds only if there is a new tag or the vX.Y.x-mr commits changed.
+# If a commit no longer applies to a new tag, the run fails: rebase the branch.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to build (empty = latest stable vX.Y.Z)'
+        required: false
+        default: ''
+      force:
+        description: 'Rebuild even if nothing changed'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: doublecmd/doublecmd
+  BRANCH_SUFFIX: -mr
+  LAZARUS_REF: fixes_5   # DC needs Lazarus >= 4.99 for GTK3; switch to the 5.0 tag once released
+  PKG_REV_BASE: 3        # Debian revision = PKG_REV_BASE + run number (always increasing)
+
+concurrency:
+  group: gtk3-deb
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Ubuntu 24.04: glibc 2.39 and t64 library names -> runs on Debian 13 and Ubuntu 26.04
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Checkout build scripts
+      uses: actions/checkout@v4
+      with:
+        path: fork
+
+    - name: Prepare source (tag + fork commits)
+      id: src
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INPUT_TAG: ${{ inputs.tag }}
+        FORCE: ${{ inputs.force }}
+      run: |
+           set -euo pipefail
+           if [ -n "$INPUT_TAG" ]; then
+             TAG="$INPUT_TAG"
+           else
+             TAG=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM.git" 'v*' \
+                   | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+           fi
+           [ -n "$TAG" ] || { echo "::error::No upstream tag found"; exit 1; }
+           SERIES=$(echo "$TAG" | sed -E 's/^(v[0-9]+\.[0-9]+)\..*/\1.x/')   # v1.2.11 -> v1.2.x
+           BRANCH="${SERIES}${BRANCH_SUFFIX}"                                   # -> v1.2.x-mr
+
+           git init -q dc && cd dc
+           git config user.name "gtk3-deb workflow"
+           git config user.email "actions@github.com"
+           git remote add upstream "https://github.com/$UPSTREAM.git"
+           git remote add fork "https://github.com/$GITHUB_REPOSITORY.git"
+           git fetch -q --depth 300 upstream "refs/heads/$SERIES:refs/remotes/upstream/$SERIES" "refs/tags/$TAG:refs/tags/$TAG"
+           git fetch -q --depth 300 fork "refs/heads/$BRANCH:refs/remotes/fork/$BRANCH" || {
+             echo "::error::Branch $BRANCH not found in this fork. Create it from upstream $SERIES."; exit 1; }
+
+           MB=$(git merge-base "upstream/$SERIES" "fork/$BRANCH") || {
+             echo "::error::$BRANCH has no common history with upstream $SERIES within the fetched depth. Rebase it."; exit 1; }
+           COMMITS=$(git rev-list --reverse --no-merges "upstream/$SERIES..fork/$BRANCH")
+           PATCH_SHA=$(git rev-parse "fork/$BRANCH")
+           echo "Tag: $TAG  Branch: $BRANCH ($PATCH_SHA)"
+           echo "Commits to apply:"; [ -n "$COMMITS" ] && git log --oneline --no-walk=unsorted $COMMITS || echo "  (none)"
+
+           # Skip if a release for this tag already exists with the same branch head
+           SKIP=false
+           if BODY=$(gh release view "$TAG-gtk3" -R "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null); then
+             if echo "$BODY" | grep -q "$PATCH_SHA" && [ "$FORCE" != "true" ]; then
+               echo "Release $TAG-gtk3 is up to date, nothing to do."; SKIP=true
+             fi
+           fi
+           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+           echo "patchsha=$PATCH_SHA" >> "$GITHUB_OUTPUT"
+           [ "$SKIP" = true ] && exit 0
+
+           git checkout -q "refs/tags/$TAG"
+           for C in $COMMITS; do
+             git cherry-pick "$C" || {
+               echo "::error::Commit $(git log --oneline -1 $C) does not apply to $TAG. Rebase $BRANCH onto upstream $SERIES and fix it (or drop it if no longer needed)."
+               exit 1; }
+           done
+           {
+             echo "commits<<EOF"
+             [ -n "$COMMITS" ] && git log --format='- %s (%h)' --no-walk=unsorted $COMMITS || echo "- (none)"
+             echo "EOF"
+           } >> "$GITHUB_OUTPUT"
+           LAZ_SHA=$(git ls-remote https://github.com/fpc/Lazarus.git "refs/heads/$LAZARUS_REF" "refs/tags/$LAZARUS_REF" | head -n1 | cut -f1)
+           echo "lazsha=$LAZ_SHA" >> "$GITHUB_OUTPUT"
+
+    - name: Install dependencies
+      if: steps.src.outputs.skip == 'false'
+      run: |
+           sudo apt-get update
+           sudo apt-get install -y fpc fp-units-gtk2 fp-utils libgtk-3-dev libdbus-1-dev dpkg-dev file
+
+    - name: Cache Lazarus build
+      if: steps.src.outputs.skip == 'false'
+      id: lazcache
+      uses: actions/cache@v4
+      with:
+        path: lazarus
+        key: lazarus-${{ env.LAZARUS_REF }}-${{ steps.src.outputs.lazsha }}
+
+    - name: Get Lazarus source
+      if: steps.src.outputs.skip == 'false' && steps.lazcache.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: fpc/Lazarus
+        ref: ${{ env.LAZARUS_REF }}
+        path: lazarus
+
+    - name: Build Lazarus
+      if: steps.src.outputs.skip == 'false' && steps.lazcache.outputs.cache-hit != 'true'
+      working-directory: lazarus
+      run: make bigide LCL_PLATFORM=gtk3
+
+    - name: Install Lazarus
+      if: steps.src.outputs.skip == 'false'
+      working-directory: lazarus
+      run: |
+           sudo make install
+           mkdir -p "$HOME/.lazarus"
+           cp tools/install/linux/environmentoptions.xml "$HOME/.lazarus/environmentoptions.xml"
+           sed -i -e "s|__LAZARUSDIR__|/usr/local/share/lazarus|g" "$HOME/.lazarus/environmentoptions.xml"
+           lazbuild --version
+
+    - name: Build .deb
+      if: steps.src.outputs.skip == 'false'
+      env:
+        PKG_REV: ${{ github.run_number }}
+      run: |
+           export PKG_REV=$(( PKG_REV_BASE + PKG_REV ))
+           chmod +x fork/.github/scripts/build-gtk3-deb.sh
+           fork/.github/scripts/build-gtk3-deb.sh dc out "${{ steps.src.outputs.version }}"
+           dpkg-deb -I out/*.deb
+
+    - name: Publish release
+      if: steps.src.outputs.skip == 'false'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ steps.src.outputs.tag }}
+        BRANCH: ${{ steps.src.outputs.branch }}
+        PATCH_SHA: ${{ steps.src.outputs.patchsha }}
+        COMMITS: ${{ steps.src.outputs.commits }}
+      run: |
+           LAZ_VER=$(lazbuild --version | tail -n1)
+           NOTES="Unofficial GTK3 build of Double Commander $TAG (upstream: https://github.com/$UPSTREAM/releases/tag/$TAG).
+           Built on Ubuntu 24.04 with Lazarus $LAZ_VER ($LAZARUS_REF). Targets: Debian 13, Ubuntu 26.04 (amd64).
+
+           Extra commits from $BRANCH ($PATCH_SHA):
+           $COMMITS
+
+           Install: sudo apt install ./doublecmd-gtk3_*.deb  (replaces doublecmd-common/-gtk/-plugins)
+           Revert:  sudo apt install doublecmd-gtk"
+           gh release delete "$TAG-gtk3" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+           gh release create "$TAG-gtk3" out/*.deb -R "$GITHUB_REPOSITORY" \
+              --title "Double Commander ${TAG#v} (GTK3)" --notes "$NOTES" --target "$GITHUB_SHA"
