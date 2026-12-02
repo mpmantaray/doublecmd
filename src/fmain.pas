@@ -1127,6 +1127,14 @@ begin
   Application.AddOnKeyDownBeforeHandler( @GlobalMacOSKeyDownHandler );
   {$ENDIF}
 
+  {$IF DEFINED(LCLGTK3)}
+  // GTK3 DrawEdge colors do not match dark themes: the raised top/bottom
+  // edges of the drive bars show up as dark stripes. Draw them flat, like GTK2.
+  pnlDisk.EdgeBorders:= [];
+  pnlDiskLeftInner.EdgeBorders:= [];
+  pnlDiskRightInner.EdgeBorders:= [];
+  {$ENDIF}
+
   {$IF DEFINED(LCLQT5) OR DEFINED(LCLQT6) OR DEFINED(LCLGTK3)}
   // Save original captions
   for I:= 0 to mnuMain.Items.Count - 1 do
