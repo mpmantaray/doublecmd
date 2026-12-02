@@ -13,15 +13,50 @@ type
 
   TGtk3WidgetSetEx = class(TGtk3WidgetSet)
   public
+    procedure AppInit(var ScreenInfo: TScreenInfo); override;
     function GetDpiForMonitor(hMonitor: HMONITOR; dpiType: TMonitorDpiType; out dpiX: UINT; out dpiY: UINT): HRESULT; override;
   end;
 
 implementation
 
 uses
-  XLib, SysUtils, Forms, LazGLib2, LazGdk3;
+  XLib, SysUtils, Forms, LazGLib2, LazGObject2, LazGdk3, LazGtk3;
+
+const
+  TabsCss =
+    '/* Double Commander: make notebook (folder) tabs distinguishable on dark themes.'+LineEnding +
+    '   Application priority: a user gtk-3.0/gtk.css can still override it. */'+LineEnding +
+    'notebook > header > tabs > tab {'+LineEnding +
+    '  padding: 2px 10px;'+LineEnding +
+    '  margin: 0 1px;'+LineEnding +
+    '  border: 1px solid alpha(@theme_fg_color, 0.15);'+LineEnding +
+    '  border-bottom: none;'+LineEnding +
+    '  background-color: alpha(@theme_fg_color, 0.04);'+LineEnding +
+    '  color: alpha(@theme_fg_color, 0.65);'+LineEnding +
+    '}'+LineEnding +
+    'notebook > header > tabs > tab:hover {'+LineEnding +
+    '  background-color: alpha(@theme_fg_color, 0.10);'+LineEnding +
+    '  color: @theme_fg_color;'+LineEnding +
+    '}'+LineEnding +
+    'notebook > header > tabs > tab:checked {'+LineEnding +
+    '  background-color: alpha(@theme_selected_bg_color, 0.35);'+LineEnding +
+    '  color: @theme_fg_color;'+LineEnding +
+    '  box-shadow: inset 0 3px @theme_selected_bg_color;'+LineEnding +
+    '}'+LineEnding;
 
 { TGtk3WidgetSetEx }
+
+procedure TGtk3WidgetSetEx.AppInit(var ScreenInfo: TScreenInfo);
+var
+  AProvider: PGtkCssProvider;
+begin
+  inherited AppInit(ScreenInfo);
+  AProvider:= gtk_css_provider_new;
+  if gtk_css_provider_load_from_data(AProvider, PChar(TabsCss), -1, nil) then
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default,
+      PGtkStyleProvider(AProvider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  g_object_unref(AProvider);
+end;
 
 function TGtk3WidgetSetEx.GetDpiForMonitor(hMonitor: HMONITOR;
   dpiType: TMonitorDpiType; out dpiX: UINT; out dpiY: UINT): HRESULT;
