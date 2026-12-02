@@ -23,8 +23,8 @@ uses
   XLib, SysUtils, Forms, LazGLib2, LazGObject2, LazGdk3, LazGtk3;
 
 const
-  TabsCss =
-    '/* Double Commander: make notebook (folder) tabs distinguishable on dark themes.'+LineEnding +
+  ThemeCss =
+    '/* Double Commander: make tabs and flat buttons distinguishable on dark themes.'+LineEnding +
     '   Application priority: a user gtk-3.0/gtk.css can still override it. */'+LineEnding +
     'notebook > header > tabs > tab {'+LineEnding +
     '  padding: 2px 10px;'+LineEnding +
@@ -42,6 +42,20 @@ const
     '  background-color: alpha(@theme_selected_bg_color, 0.35);'+LineEnding +
     '  color: @theme_fg_color;'+LineEnding +
     '  box-shadow: inset 0 3px @theme_selected_bg_color;'+LineEnding +
+    '}'+LineEnding +
+    '/* Flat toolbar buttons (drive bar, main toolbar): accent-colored hover/pressed */'+LineEnding +
+    'toolbar toolbutton > button.toolbutton:hover {'+LineEnding +
+    '  background-image: none;'+LineEnding +
+    '  background-color: alpha(@theme_selected_bg_color, 0.35);'+LineEnding +
+    '  border-color: @theme_selected_bg_color;'+LineEnding +
+    '  box-shadow: none;'+LineEnding +
+    '}'+LineEnding +
+    'toolbar toolbutton > button.toolbutton:active,'+LineEnding +
+    'toolbar toolbutton > button.toolbutton:checked {'+LineEnding +
+    '  background-image: none;'+LineEnding +
+    '  background-color: alpha(@theme_selected_bg_color, 0.55);'+LineEnding +
+    '  border-color: @theme_selected_bg_color;'+LineEnding +
+    '  box-shadow: none;'+LineEnding +
     '}'+LineEnding;
 
 { TGtk3WidgetSetEx }
@@ -52,7 +66,7 @@ var
 begin
   inherited AppInit(ScreenInfo);
   AProvider:= gtk_css_provider_new;
-  if gtk_css_provider_load_from_data(AProvider, PChar(TabsCss), -1, nil) then
+  if gtk_css_provider_load_from_data(AProvider, PChar(ThemeCss), -1, nil) then
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default,
       PGtkStyleProvider(AProvider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
   g_object_unref(AProvider);
