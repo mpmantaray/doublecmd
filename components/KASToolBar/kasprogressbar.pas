@@ -37,6 +37,10 @@ uses
   {$IFDEF LCLGTK2}
   , Gtk2
   {$ENDIF}
+  {$IFDEF LCLGTK3}
+  , LazGtk3, LazGdk3, LazGObject2, LazGLib2, LazCairo1, LazPango1,
+  LazPangoCairo1, Gtk3Widgets
+  {$ENDIF}
   {$IFDEF LCLQT}
   , qt4, qtwidgets
   {$ENDIF}
@@ -55,8 +59,10 @@ type
   TKASProgressBar = class(TProgressBar)
   private
     FShowInTaskbar: Boolean;
-    {$IFDEF LCLWIN32}
+    {$IF DEFINED(LCLWIN32) OR DEFINED(LCLGTK3)}
     FBarText: String;
+    {$ENDIF}
+    {$IFDEF LCLWIN32}
     FTaskBarEntryHandle: HWND;
     FTaskbarList: ITaskbarList;
     FTaskbarList3: ITaskbarList3;
@@ -65,6 +71,10 @@ type
     {$IFDEF LCLWIN32}
     procedure InitializeWnd; override;
     procedure WMPaint(var Msg: TLMPaint); message LM_PAINT;
+    {$ENDIF}
+    {$IFDEF LCLGTK3}
+    class function ProgressDraw(AWidget: PGtkWidget; ACairo: Pcairo_t; AData: GPointer): gboolean; cdecl; static;
+    procedure InitializeWnd; override;
     {$ENDIF}
     procedure DoOnResize; override;
   public
@@ -123,6 +133,41 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF LCLGTK3}
+// GTK3 draws the progress text above a thin bar. Like GTK2, draw it ourselves,
+// centered inside the bar (the bar height comes from the application CSS).
+class function TKASProgressBar.ProgressDraw(AWidget: PGtkWidget;
+  ACairo: Pcairo_t; AData: GPointer): gboolean; cdecl;
+var
+  W, H: gint;
+  AColor: TGdkRGBA;
+  ALayout: PPangoLayout;
+  ABar: TKASProgressBar absolute AData;
+begin
+  Result := False;
+  if not ABar.BarShowText or (ABar.FBarText = '') then Exit;
+  ALayout := gtk_widget_create_pango_layout(AWidget, PChar(ABar.FBarText));
+  try
+    pango_layout_get_pixel_size(ALayout, @W, @H);
+    gtk_style_context_get_color(gtk_widget_get_style_context(AWidget),
+                                gtk_widget_get_state_flags(AWidget), @AColor);
+    cairo_set_source_rgba(ACairo, AColor.red, AColor.green, AColor.blue, 1.0);
+    cairo_move_to(ACairo, (gtk_widget_get_allocated_width(AWidget) - W) / 2,
+                          (gtk_widget_get_allocated_height(AWidget) - H) / 2);
+    pango_cairo_show_layout(ACairo, ALayout);
+  finally
+    g_object_unref(ALayout);
+  end;
+end;
+
+procedure TKASProgressBar.InitializeWnd;
+begin
+  inherited InitializeWnd;
+  g_signal_connect_data(TGtk3Widget(Handle).GetContainerWidget, 'draw',
+                        TGCallback(@ProgressDraw), Self, nil, [G_CONNECT_AFTER]);
+end;
+{$ENDIF}
+
 procedure TKASProgressBar.DoOnResize;
 begin
   inherited;
@@ -147,9 +192,10 @@ begin
   end;
   {$ENDIF}
 
-  {$IFDEF LCLGTK2}
+  {$IF DEFINED(LCLGTK2) OR DEFINED(LCLGTK3)}
   // Have to disable LCLGTK2 default progress bar text
   // set in TGtk2WSProgressBar.UpdateProgressBarText.
+  // GTK3: the default text is drawn above the bar, we draw it inside instead.
   BarShowText := False;
   {$ENDIF}
 end;
@@ -169,6 +215,22 @@ begin
     Position := Round(CurrentValue * Max / MaxValue)
   else
     Position := 0;
+
+{$IFDEF LCLGTK3}
+  if MaxValue = 0 then
+    FBarText := BarText
+  else if BarText = '' then
+    FBarText :=  FloatToStrF((CurrentValue / MaxValue) * 100, ffFixed, 0, 0) + '%'
+  else
+    FBarText := BarText + ' (' + FloatToStrF((CurrentValue / MaxValue) * 100, ffFixed, 0, 0) + '%)';
+  if HandleAllocated then
+  begin
+    // LCL turns the native text (drawn above the bar) back on with BarShowText
+    if gtk_progress_bar_get_show_text(PGtkProgressBar(TGtk3Widget(Handle).GetContainerWidget)) then
+      gtk_progress_bar_set_show_text(PGtkProgressBar(TGtk3Widget(Handle).GetContainerWidget), False);
+    gtk_widget_queue_draw(TGtk3Widget(Handle).GetContainerWidget);
+  end;
+{$ENDIF}
 
 {$IFDEF LCLWIN32}
   if BarShowText then

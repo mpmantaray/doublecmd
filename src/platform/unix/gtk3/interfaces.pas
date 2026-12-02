@@ -56,6 +56,13 @@ const
     '  background-color: alpha(@theme_selected_bg_color, 0.55);'+LineEnding +
     '  border-color: @theme_selected_bg_color;'+LineEnding +
     '  box-shadow: none;'+LineEnding +
+    '}'+LineEnding +
+    '/* Progress bars: full-height bar, the text is drawn inside (TKASProgressBar) */'+LineEnding +
+    'progressbar.horizontal > trough {'+LineEnding +
+    '  min-height: 18px;'+LineEnding +
+    '}'+LineEnding +
+    'progressbar.horizontal > trough > progress {'+LineEnding +
+    '  min-height: 16px;'+LineEnding +
     '}'+LineEnding;
 
 { TGtk3WidgetSetEx }
