@@ -305,6 +305,7 @@ end;
 initialization
   WSMenus.RegisterMenuItem;
   RegisterWSComponent(TMenuItem, TGtk3WSMenuItemEx);
+  WSMenus.RegisterMenu;
   WSMenus.RegisterPopupMenu;
   RegisterWSComponent(TPopupMenu, TGtk3WSPopupMenuEx);
 
