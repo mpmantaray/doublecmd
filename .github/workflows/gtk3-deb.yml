@@ -69,11 +69,21 @@ jobs:
            git init -q dc && cd dc
            git config user.name "gtk3-deb workflow"
            git config user.email "actions@github.com"
+           # No background gc/maintenance: it can rewrite .git/shallow during the
+           # next shallow fetch ("fatal: shallow file has changed since we read it")
+           git config gc.auto 0
+           git config maintenance.auto false
+           git config fetch.writeCommitGraph false
            git remote add upstream "https://github.com/$UPSTREAM.git"
            git remote add fork "https://github.com/$GITHUB_REPOSITORY.git"
-           git fetch -q --depth 300 upstream "refs/heads/$SERIES:refs/remotes/upstream/$SERIES" "refs/tags/$TAG:refs/tags/$TAG"
-           git fetch -q --depth 300 fork "refs/heads/$BRANCH:refs/remotes/fork/$BRANCH" || {
+           git ls-remote --exit-code --heads fork "refs/heads/$BRANCH" >/dev/null || {
              echo "::error::Branch $BRANCH not found in this fork. Create it from upstream $SERIES."; exit 1; }
+           fetch() {   # fetch with retries
+             for i in 1 2 3; do git fetch -q --no-auto-gc --no-write-commit-graph "$@" && return 0
+               echo "git fetch $1 failed (attempt $i), retrying"; sleep 10; done
+             echo "::error::git fetch $1 failed"; return 1; }
+           fetch upstream --depth 300 "refs/heads/$SERIES:refs/remotes/upstream/$SERIES" "refs/tags/$TAG:refs/tags/$TAG"
+           fetch fork --depth 300 "refs/heads/$BRANCH:refs/remotes/fork/$BRANCH"
 
            MB=$(git merge-base "upstream/$SERIES" "fork/$BRANCH") || {
              echo "::error::$BRANCH has no common history with upstream $SERIES within the fetched depth. Rebase it."; exit 1; }
